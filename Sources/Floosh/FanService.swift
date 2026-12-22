@@ -11,7 +11,7 @@ import FlooshShared
 /// `SMAppService.daemon` registriert — macOS verlangt dafür die Freigabe in
 /// Systemeinstellungen → Allgemein → Anmeldeobjekte. Danach kann floosh die
 /// Lüfter auf feste Drehzahlen stellen; in den Modi Manuell und Kurve hält
-/// ein periodischer Ping den Helper wach, sonst kehrt er nach 3 Minuten
+/// ein periodisches Lebenszeichen den Helper wach, sonst kehrt er nach 3 Minuten
 /// selbstständig zur Automatik zurück.
 ///
 /// Kurven-Modus: Die App wertet die Lüfterkurve bei jeder Messrunde des
@@ -74,13 +74,13 @@ final class FanService {
     /// … und erst unter dieser Temperatur zurück zur Automatik.
     var boostOff: Double { didSet { defaults.set(boostOff, forKey: "ds.fanBoostOff") } }
     /// Läuft der Lüfter gerade wegen des Hitzeschutzes auf Vollgas?
-    private(set) var boostActive = false
+    var boostActive: Bool { heat.isActive }
+    private var heat = HeatGuard()
     /// Temperatur, die der Hitzeschutz gerade sieht (wärmster Sensor).
     private(set) var boostTemp: Double?
-    /// Seit wann die Temperatur über der Schwelle liegt — kurze Spitzen
-    /// sollen den Lüfter nicht hochjagen.
-    private var boostAboveSince: Date?
-    static let boostDelay: TimeInterval = 5
+    private var lastApprovalCheck = Date.distantPast
+    private var curveSensor = SensorWatch()
+    private var boostSensor = SensorWatch()
 
     /// Geglättete Sensortemperatur, die die Kurve gerade sieht.
     private(set) var curveTemp: Double?
@@ -92,7 +92,14 @@ final class FanService {
 
     private let defaults = UserDefaults.standard
     private var connection: NSXPCConnection?
-    private var pingTask: Task<Void, Never>?
+    /// Fortlaufende Nummer der Verbindung: Meldungen einer abgelösten
+    /// Verbindung dürfen die neue nicht treffen, und mehrere Fehler
+    /// derselben Verbindung zählen nur einmal.
+    private var connectionID = 0
+    private var lastFailedConnectionID = 0
+    private var link = HelperLink()
+    private var heartbeat: Task<Void, Never>?
+    private var recovery: Task<Void, Never>?
     private var lastSentPercent: Double?
     private var lastCurveTick: Date?
     private var service: SMAppService { SMAppService.daemon(plistName: fanHelperPlistName) }
@@ -122,15 +129,62 @@ final class FanService {
     /// Passt die nicht mehr — etwa weil die Registrierung von einer viel
     /// älteren Ausgabe stammt —, lehnt launchd den Start mit `EX_CONFIG` ab,
     /// während der Status weiterhin `.enabled` meldet. Erst der XPC-Kontakt
-    /// bringt es an den Tag; der Fehlerpfad in `proxy()` setzt dann
-    /// `staleRegistration`.
+    /// bringt es an den Tag; nach zwei Fehlern in Folge setzt
+    /// `connectionFailed` dann `staleRegistration`.
     ///
     /// Bewusst kein Vergleich von Build-Nummern: Der cdhash der Helper-Binary
     /// ändert sich nicht bei jedem Release, ein Update allein ist also kein
     /// Grund, dem Benutzer eine Neuregistrierung samt Freigabe zuzumuten.
     private func verifyHelperReachable() {
         guard case .ready = helperState else { return }
-        proxy()?.version { _ in }
+        probeHelper()
+    }
+
+    /// Harmloser Kontakt: Antwortet der Helper, ist die Verbindung gesund.
+    private func probeHelper() {
+        proxy()?.version { [weak self] _ in
+            Task { @MainActor in self?.linkSucceeded() }
+        }
+    }
+
+    /// Der Helper hat geantwortet — ggf. aus dem Fehlerzustand zurückkehren
+    /// und die gewünschte Drehzahl neu setzen.
+    private func linkSucceeded() {
+        if link.failures > 0 {
+            link.succeeded()
+            lastError = nil
+        }
+        recovery?.cancel()
+        recovery = nil
+        guard helperState == .staleRegistration else { return }
+        helperState = .ready
+        lastError = nil
+        lastSentPercent = nil
+        syncFans()
+    }
+
+    /// Verbindung gescheitert: merken, dass der letzte Wert nicht mehr gilt,
+    /// und von selbst wieder anklopfen.
+    private func connectionFailed(id: Int, message: String) {
+        guard id > lastFailedConnectionID else { return }
+        lastFailedConnectionID = id
+        if id == connectionID {
+            connection?.invalidate()
+            connection = nil
+        }
+        lastError = "Helper nicht erreichbar: \(message)"
+        lastSentPercent = nil
+        link.failed(now: Date())
+        // Meldet das System den Dienst als aktiv, obwohl wiederholt niemand
+        // antwortet, passt fast immer die Registrierung nicht mehr zur Binary.
+        if link.isStale, helperState == .ready { helperState = .staleRegistration }
+        recovery?.cancel()
+        let delay = max(1, link.retryAt.timeIntervalSinceNow)
+        recovery = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.probeHelper()
+        }
     }
 
     /// Registrierung erneuern: abmelden, warten, neu anmelden.
@@ -147,6 +201,12 @@ final class FanService {
         lastError = nil
         Task { @MainActor in
             defer { isReregistering = false }
+            // Erst die Lüfter zurückgeben: Das Abmelden beendet den Helper,
+            // danach könnte es bis zur Freigabe niemand mehr
+            lastSentPercent = nil
+            stopHeartbeat()
+            proxy()?.setAuto { _ in }
+            try? await Task.sleep(for: .milliseconds(500))
             try? await service.unregister()
             var lastFailure: Error?
             for attempt in 0..<3 {
@@ -155,7 +215,10 @@ final class FanService {
                     try service.register()
                     connection?.invalidate()
                     connection = nil
+                    link.succeeded()
+                    lastSentPercent = nil
                     refreshHelperState()
+                    probeHelper()
                     return
                 } catch {
                     lastFailure = error
@@ -177,7 +240,8 @@ final class FanService {
 
     func refreshHelperState() {
         switch service.status {
-        case .enabled: helperState = .ready
+        // „Aktiv" laut System genügt nicht, solange niemand antwortet
+        case .enabled: helperState = link.isStale ? .staleRegistration : .ready
         case .requiresApproval: helperState = .needsApproval
         case .notRegistered, .notFound: helperState = .needsRegistration
         @unknown default: helperState = .needsRegistration
@@ -211,27 +275,25 @@ final class FanService {
 
     private func proxy() -> FlooshFanHelperProtocol? {
         if connection == nil {
+            connectionID += 1
+            let id = connectionID
             let c = NSXPCConnection(machServiceName: fanHelperMachName, options: .privileged)
             c.remoteObjectInterface = NSXPCInterface(with: FlooshFanHelperProtocol.self)
-            c.invalidationHandler = { [weak self] in
-                Task { @MainActor in self?.connection = nil }
+            // XPC ruft beide Handler auf eigenen Threads auf — `@Sendable`,
+            // damit Swift sie nicht für Hauptthread-Code hält
+            c.invalidationHandler = { @Sendable [weak self] in
+                Task { @MainActor in
+                    guard let self, self.connectionID == id else { return }
+                    self.connection = nil
+                }
             }
             c.resume()
             connection = c
         }
-        return connection?.remoteObjectProxyWithErrorHandler { [weak self] error in
-            Task { @MainActor in
-                guard let self else { return }
-                self.lastError = "Helper nicht erreichbar: \(error.localizedDescription)"
-                self.connection?.invalidate()
-                self.connection = nil
-                // Meldet das System den Dienst als aktiv, obwohl niemand
-                // antwortet, passt fast immer die Registrierung nicht mehr
-                // zur Binary.
-                if case .ready = self.helperState {
-                    self.helperState = .staleRegistration
-                }
-            }
+        let id = connectionID
+        return connection?.remoteObjectProxyWithErrorHandler { @Sendable [weak self] error in
+            let message = error.localizedDescription
+            Task { @MainActor in self?.connectionFailed(id: id, message: message) }
         } as? FlooshFanHelperProtocol
     }
 
@@ -250,35 +312,27 @@ final class FanService {
     // MARK: Steuerung
 
     func setAuto() {
-        boostActive = false
-        boostAboveSince = nil
+        heat.reset()
         mode = .auto
         persistMode()
-        lastSentPercent = nil
-        stopPinging()
         lastError = nil
-        guard helperState == .ready else { return }
-        proxy()?.setAuto { [weak self] error in
-            Task { @MainActor in self?.lastError = error }
-        }
+        handBack()
     }
 
     func setManual(percent newPercent: Double? = nil) {
         if let newPercent { percent = min(max(newPercent, 0), 100) }
         defaults.set(percent, forKey: "ds.fanPercent")
-        boostActive = false
+        heat.reset()
         mode = .manual
         persistMode()
-        guard helperState == .ready else { return }
         lastError = nil
-        sendManual(percent)
+        syncFans(force: true)
     }
 
     func setCurve() {
-        boostActive = false
+        heat.reset()
         mode = .curve
         persistMode()
-        lastSentPercent = nil
         lastError = nil
         applyCurve(force: true)
     }
@@ -288,10 +342,20 @@ final class FanService {
     func curveTick(cpuTemp: Double?, gpuTemp: Double?) {
         let now = Date()
         defer { lastCurveTick = now }
+        checkApproval(now: now)
         boostTick(hottest: [cpuTemp, gpuTemp].compactMap { $0 }.max(), now: now)
-        guard let raw = curve.temperature(cpu: cpuTemp, gpu: gpuTemp) else {
-            curveTemp = nil
-            curveTarget = nil
+
+        let raw = curve.temperature(cpu: cpuTemp, gpu: gpuTemp)
+        let lost = curveSensor.isLost(hasValue: raw != nil, now: now)
+        guard let raw else {
+            // Kurze Aussetzer überbrücken; bleibt der Sensor weg, die Lüfter
+            // an macOS zurückgeben statt blind die letzte Drehzahl zu halten
+            if lost {
+                curveTemp = nil
+                curveTarget = nil
+                if mode == .curve, lastSentPercent != nil { handBack() }
+            }
+            syncFans()
             return
         }
         // Asymmetrische Glättung: schnell hochregeln, langsam zurück —
@@ -306,77 +370,99 @@ final class FanService {
         applyCurve(force: false)
     }
 
+    /// Die Freigabe erteilt man in den Systemeinstellungen, floosh erfährt
+    /// davon nichts. Solange die Steuerung gebraucht wird, deshalb selbst
+    /// nachsehen statt zu warten, bis jemand das Dropdown öffnet.
+    private func checkApproval(now: Date) {
+        guard mode != .auto || boostEnabled, !isReregistering,
+              helperState == .needsApproval || helperState == .needsRegistration,
+              now.timeIntervalSince(lastApprovalCheck) >= 10 else { return }
+        lastApprovalCheck = now
+        guard service.status == .enabled else { return }
+        refreshHelperState()
+        probeHelper()
+    }
+
     /// Hitzeschutz: nur im Auto-Modus. Über der Schwelle (länger als
-    /// `boostDelay`) Vollgas, unter der unteren Schwelle zurück zu macOS.
+    /// `HeatGuard.delay`) Vollgas, unter der unteren Schwelle zurück zu macOS.
     private func boostTick(hottest: Double?, now: Date) {
         boostTemp = hottest
-        guard boostEnabled, mode == .auto, let temp = hottest else {
-            boostAboveSince = nil
+        let lost = boostSensor.isLost(hasValue: hottest != nil, now: now)
+        guard boostEnabled, mode == .auto else { return }
+        guard let temp = hottest else {
+            if lost { endBoost() }
             return
         }
-        if boostActive {
-            if temp <= boostOff {
-                endBoost()
-            } else if lastSentPercent == nil, helperState == .ready {
-                // Letztes Senden ist fehlgeschlagen — erneut versuchen
-                sendManual(100)
-            }
-            return
-        }
-        guard temp >= boostOn else {
-            boostAboveSince = nil
-            return
-        }
-        let since = boostAboveSince ?? now
-        boostAboveSince = since
-        guard now.timeIntervalSince(since) >= Self.boostDelay, helperState == .ready else { return }
-        boostActive = true
-        lastError = nil
-        sendManual(100)
+        var next = heat
+        next.update(temp: temp, on: boostOn, off: boostOff,
+                    canStart: helperState == .ready, now: now)
+        guard next != heat else { return }
+        let wasActive = heat.isActive
+        heat = next
+        if wasActive, !next.isActive { handBack() }
     }
 
     /// Hitzeschutz beenden und die Regelung an macOS zurückgeben.
     private func endBoost() {
-        boostAboveSince = nil
-        guard boostActive else { return }
-        boostActive = false
-        lastSentPercent = nil
-        guard mode == .auto else { return }
-        stopPinging()
-        guard helperState == .ready else { return }
-        proxy()?.setAuto { [weak self] error in
-            Task { @MainActor in self?.lastError = error }
-        }
+        let wasActive = boostActive
+        heat.reset()
+        if wasActive, mode == .auto { handBack() }
     }
 
-    /// Zielwert aus der Kurve neu berechnen und — im Kurven-Modus — an den
-    /// Helper schicken, falls er sich geändert hat.
+    /// Zielwert aus der Kurve neu berechnen und an den Helper geben, falls
+    /// er sich geändert hat.
     private func applyCurve(force: Bool) {
-        guard let temp = curveTemp else {
-            curveTarget = nil
-            return
-        }
-        let target = curve.percent(at: temp).rounded()
-        curveTarget = target
-        guard mode == .curve, helperState == .ready else { return }
-        guard force || target != lastSentPercent else { return }
-        sendManual(target)
+        curveTarget = curveTemp.map { curve.percent(at: $0).rounded() }
+        syncFans(force: force)
     }
 
-    private func sendManual(_ value: Double) {
+    /// Was die Lüfter gerade tun sollen; `nil` = macOS regelt.
+    private var desiredPercent: Double? {
+        switch mode {
+        case .manual: percent
+        case .curve: curveTarget
+        case .auto: boostActive ? 100 : nil
+        }
+    }
+
+    /// Der eine Weg, auf dem Drehzahlen zum Helper gehen. Im Manuell-Modus
+    /// wird nur nach einem Fehler oder ausdrücklich gesendet — sonst liefe
+    /// der Regler schon während des Ziehens mit.
+    private func syncFans(force: Bool = false) {
+        guard let value = desiredPercent, helperState == .ready, !isReregistering else { return }
+        guard force || (link.mayRetry(now: Date())
+                        && (lastSentPercent == nil || (mode != .manual && value != lastSentPercent)))
+        else { return }
+        send(value)
+    }
+
+    private func send(_ value: Double) {
         // Optimistisch merken, damit dicht folgende Ticks nicht doppelt senden;
-        // bei Fehler zurücksetzen, damit der nächste Tick es erneut versucht.
+        // bei Fehler zurücksetzen, damit ein späterer Tick es erneut versucht.
         lastSentPercent = value
+        startHeartbeat()
         proxy()?.setManual(percent: value) { [weak self] error in
             Task { @MainActor in
                 guard let self else { return }
                 self.lastError = error
                 if error == nil {
-                    self.startPinging()
+                    self.linkSucceeded()
                 } else {
                     self.lastSentPercent = nil
+                    self.link.rejected(now: Date())
                 }
             }
+        }
+    }
+
+    /// Lüfter an macOS zurückgeben. Klappt das nicht, bleibt das Lebenszeichen
+    /// aus und der Helper tut es nach drei Minuten selbst.
+    private func handBack() {
+        lastSentPercent = nil
+        stopHeartbeat()
+        guard helperState == .ready else { return }
+        proxy()?.setAuto { [weak self] error in
+            Task { @MainActor in self?.lastError = error }
         }
     }
 
@@ -385,7 +471,7 @@ final class FanService {
     }
 
     /// Beim Beenden der App die Regelung zurückgeben (Best Effort; falls die
-    /// App abstürzt, greift der Ping-Watchdog des Helpers).
+    /// App abstürzt, greift die Frist des Helpers).
     func relinquishOnQuit() {
         guard mode != .auto || boostActive, helperState == .ready else { return }
         proxy()?.setAuto { _ in }
@@ -393,24 +479,26 @@ final class FanService {
         Thread.sleep(forTimeInterval: 0.15)
     }
 
-    private func startPinging() {
-        guard pingTask == nil else { return }
-        pingTask = Task { [weak self] in
-            while !Task.isCancelled {
+    /// Lebenszeichen alle 30 s: die gültige Drehzahl erneut senden statt nur
+    /// zu pingen. Ist der Helper neu gestartet oder hat das System die Lüfter
+    /// (etwa im Ruhezustand) zurückgenommen, stimmt es danach wieder. Ohne
+    /// gültigen Wert kein Lebenszeichen — dann soll die Frist des Helpers
+    /// ablaufen.
+    private func startHeartbeat() {
+        guard heartbeat == nil else { return }
+        heartbeat = Task { [weak self] in
+            while true {
                 try? await Task.sleep(for: .seconds(30))
-                // Auch während des Hitzeschutzes wachhalten, sonst schaltet
-                // der Helper nach 3 Minuten von selbst zurück auf Automatik
-                guard let self, self.mode != .auto || self.boostActive else {
-                    self?.pingTask = nil
-                    return
+                guard !Task.isCancelled, let self else { return }
+                if let value = self.lastSentPercent, self.helperState == .ready {
+                    self.send(value)
                 }
-                self.proxy()?.ping()
             }
         }
     }
 
-    private func stopPinging() {
-        pingTask?.cancel()
-        pingTask = nil
+    private func stopHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = nil
     }
 }

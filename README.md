@@ -30,9 +30,11 @@ zusammen mit der JRN.digital-Wortmarke aus `jrn Logo Source/`).
   braucht Root → `FlooshFanHelper` als LaunchDaemon im Bundle
   (`SMAppService.daemon`, einmalige Freigabe unter Anmeldeobjekte, App muss
   dafür in `/Applications` liegen); der Helper kennt keine Kurve und bleibt die
-  minimale Root-Komponente. Sicherheitsnetz: ohne Ping der App stellt er nach
-  3 Minuten selbstständig auf Automatik zurück; auch beim Beenden der App wird
-  die Regelung zurückgegeben.
+  minimale Root-Komponente. Sicherheitsnetz: ohne Lebenszeichen der App stellt er nach
+  3 Minuten selbstständig auf Automatik zurück — auch nach einem eigenen
+  Neustart (Merkdatei in `/var/run`); auch beim Beenden der App wird die
+  Regelung zurückgegeben. Die Logik liegt in `FanControlCore.swift` (Helper)
+  und `FanSafety.swift` (App), beide mit Tests.
   **`SMAppService.status` allein taugt nicht als Prüfung:** `register()`
   hinterlegt beim Daemon eine Startbedingung auf den cdhash der Helper-Binary;
   passt die nicht mehr, lehnt launchd den Start mit `EX_CONFIG` ab, während
@@ -208,6 +210,8 @@ zusammen mit der JRN.digital-Wortmarke aus `jrn Logo Source/`).
 ```bash
 ./bundle-app.sh
 ```
+
+Tests: `swift test` (Lüfter-Sicherheitsnetz, Kurve, Hitzeschutz, Versionsvergleich).
 
 Ergebnis: `build/floosh.app` (Release, ad-hoc-signiert, `LSUIElement`).
 Installieren: nach `/Applications` kopieren — oder gleich den Installer bauen:
