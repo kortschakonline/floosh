@@ -221,3 +221,17 @@ public enum SMCFans {
         try smc.writeUInt8("F\(fan)Md", 0)
     }
 }
+
+/// Echte Lüfter über das SMC — für den Root-Helper.
+public struct SMCFanHardware: FanHardware {
+    private let smc: SMCConnection
+    public init(smc: SMCConnection) { self.smc = smc }
+
+    public var fanCount: Int { SMCFans.count(smc) }
+    public func setManual(fan: Int, percent: Double) throws {
+        try SMCFans.setManual(smc, fan: fan, percent: percent)
+    }
+    public func setAuto(fan: Int) throws {
+        try SMCFans.setAuto(smc, fan: fan)
+    }
+}

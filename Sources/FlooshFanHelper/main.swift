@@ -10,84 +10,64 @@ import FlooshShared
 /// SMC-Schreiboperationen aus, die die App nicht selbst darf:
 /// Lüfter auf feste Drehzahl stellen und zurück auf Automatik.
 ///
-/// Sicherheitsnetz: Ohne `ping()` der App fällt der Manuell-Modus nach
-/// `pingTimeout` automatisch auf die Systemregelung zurück — ein Absturz
-/// der App kann die Lüfter also nie dauerhaft festnageln.
+/// Sicherheitsnetz: Ohne Lebenszeichen der App fällt der Manuell-Modus nach
+/// drei Minuten auf die Systemregelung zurück — auch dann, wenn der Helper
+/// zwischendurch selbst neu gestartet ist. Die Logik steckt in
+/// `FanControlCore` (FlooshShared) und ist dort getestet.
 final class FanHelper: NSObject, NSXPCListenerDelegate, FlooshFanHelperProtocol {
 
     private let queue = DispatchQueue(label: "digital.jrn.floosh.fanhelper.smc")
-    private var smc: SMCConnection?
-    private var manualActive = false
-    private var lastPing = Date()
-    private let pingTimeout: TimeInterval = 180
+    private let core: FanControlCore?
     private var watchdog: DispatchSourceTimer?
+    private var termination: DispatchSourceSignal?
+
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     override init() {
+        core = SMCConnection().map {
+            FanControlCore(hardware: SMCFanHardware(smc: $0), store: FileOwnershipStore(), now: Self.now)
+        }
         super.init()
-        smc = SMCConnection()
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 30, repeating: 30)
-        timer.setEventHandler { [weak self] in self?.watchdogTick() }
-        timer.resume()
-        watchdog = timer
-    }
-
-    private func watchdogTick() {
-        guard manualActive, Date().timeIntervalSince(lastPing) > pingTimeout else { return }
-        NSLog("floosh-fanhelper: kein Lebenszeichen der App — Lüfter zurück auf Automatik")
-        _ = revertToAuto()
-    }
-
-    private func fanCount() -> Int {
-        guard let smc else { return 0 }
-        return SMCFans.count(smc)
-    }
-
-    private func revertToAuto() -> String? {
-        guard let smc else { return "Keine SMC-Verbindung" }
-        var firstError: String?
-        for fan in 0..<fanCount() {
-            do {
-                try SMCFans.setAuto(smc, fan: fan)
-            } catch {
-                firstError = firstError ?? "\(error)"
+        timer.setEventHandler { [weak self] in
+            if self?.core?.watchdogTick(now: Self.now) == true {
+                NSLog("floosh-fanhelper: kein Lebenszeichen der App — Lüfter zurück auf Automatik")
             }
         }
-        if firstError == nil { manualActive = false }
-        return firstError
+        timer.resume()
+        watchdog = timer
+
+        // launchd beendet den Helper beim Abmelden oder Neuregistrieren mit
+        // SIGTERM — ohne das bliebe der Lüfter auf der letzten Drehzahl stehen
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: queue)
+        source.setEventHandler { [weak self] in
+            self?.core?.shutdown()
+            exit(0)
+        }
+        source.resume()
+        termination = source
     }
 
     // MARK: FlooshFanHelperProtocol
 
     func setManual(percent: Double, reply: @escaping @Sendable (String?) -> Void) {
         queue.async { [self] in
-            guard let smc else { reply("Keine SMC-Verbindung"); return }
-            let count = fanCount()
-            guard count > 0 else { reply("Keine Lüfter vorhanden"); return }
-            var firstError: String?
-            for fan in 0..<count {
-                do {
-                    try SMCFans.setManual(smc, fan: fan, percent: percent)
-                } catch {
-                    firstError = firstError ?? "\(error)"
-                }
-            }
-            if firstError == nil {
-                manualActive = true
-                lastPing = Date()
-            }
-            reply(firstError)
+            guard let core else { reply("Keine SMC-Verbindung"); return }
+            reply(core.setManual(percent: percent, now: Self.now))
         }
     }
 
     func setAuto(reply: @escaping @Sendable (String?) -> Void) {
         queue.async { [self] in
-            reply(revertToAuto())
+            guard let core else { reply("Keine SMC-Verbindung"); return }
+            reply(core.setAuto())
         }
     }
 
     func ping() {
-        queue.async { [self] in lastPing = Date() }
+        queue.async { [self] in core?.ping(now: Self.now) }
     }
 
     func version(reply: @escaping @Sendable (Int) -> Void) {

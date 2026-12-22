@@ -25,5 +25,10 @@ let package = Package(
             dependencies: ["FlooshShared"],
             path: "Sources/FlooshFanHelper"
         ),
+        .testTarget(
+            name: "FlooshTests",
+            dependencies: ["Floosh", "FlooshShared"],
+            path: "Tests/FlooshTests"
+        ),
     ]
 )
