@@ -490,10 +490,8 @@ final class StatusDropView: NSView {
 
 // MARK: - Einstellungen öffnen
 
-/// Das Dropdown lebt außerhalb einer SwiftUI-Szene — `openSettings` aus der
-/// Umgebung greift dort nicht. `showSettingsWindow:` meldet zwar Erfolg,
-/// zeigt in dieser Konstellation aber kein Fenster; floosh öffnet die
-/// Einstellungen deshalb selbst.
+/// floosh hat keine SwiftUI-Szenen, `openSettings` aus der Umgebung gibt es
+/// also nicht. Die App öffnet ihre Einstellungen selbst.
 @MainActor
 enum SettingsLauncher {
     static func open() {
@@ -509,12 +507,18 @@ final class SettingsWindowController {
 
     private var window: NSWindow?
 
+    private static let defaultSize = NSSize(width: 880, height: 640)
+    /// Unter diesem Namen merkt sich AppKit die Fenstergröße
+    private static let autosaveName = "floosh.settings"
+
     func show(engine: StatsEngine) {
+        // Schon offen: nur nach vorn holen, nicht verschieben
+        let wasVisible = window?.isVisible == true
         if window == nil {
             // Gleicher Aufbau wie im Shoot-Hook: Fenster zuerst, dann die
             // Hosting-View setzen. Über `contentViewController` stürzt AppKit
             // beim Aufbau der Tab-Leiste ab.
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 600),
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
                              styleMask: [.titled, .closable, .resizable],
                              backing: .buffered, defer: false)
             w.title = "floosh"
@@ -524,23 +528,26 @@ final class SettingsWindowController {
             // nebeneinander, klappt macOS sie in ein »-Überlaufmenü — mit
             // acht Tabs (Island, Menüleiste) brauchen gut 860 pt.
             let host = NSHostingView(rootView:
-                SettingsWindow(engine: engine, fixedHeight: false).frame(width: 880))
+                SettingsWindow(engine: engine, fixedHeight: false)
+                    .frame(minWidth: Self.defaultSize.width, maxWidth: .infinity))
             // `.minSize`, damit das Fenster kleiner sein darf als der längste
-            // Tab — sonst reicht es über den Bildschirmrand hinaus. Die
-            // Höhe setzt `place(_:)` beim Öffnen.
+            // Tab — der Inhalt scrollt.
             host.sizingOptions = [.minSize]
             w.contentView = host
-            w.setContentSize(NSSize(width: 880, height: 600))
+            w.setContentSize(Self.defaultSize)
+            // Vom Nutzer gewählte Größe übernehmen und künftig merken
+            w.setFrameUsingName(Self.autosaveName)
+            w.setFrameAutosaveName(Self.autosaveName)
             window = w
         }
-        if let window { place(window) }
+        if let window, !wasVisible { place(window) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
-    /// So hoch wie der Bildschirm (die Tabs sind lang — so muss kaum
-    /// gescrollt werden) und direkt neben dem offenen Dropdown, links davon,
-    /// wenn dort Platz ist, sonst rechts. Ohne Dropdown: mittig.
+    /// Direkt neben dem offenen Dropdown, links davon, wenn dort Platz ist,
+    /// sonst rechts. Ohne Dropdown: mittig. Die Größe bleibt, wie sie ist,
+    /// höchstens so hoch wie der Bildschirm.
     private func place(_ window: NSWindow) {
         let menu = MenuBarController.shared
         let anchor = menu?.isOpen == true ? menu?.panelFrame : nil
@@ -549,9 +556,9 @@ final class SettingsWindowController {
         guard let visible = screen?.visibleFrame else { return }
 
         var frame = window.frame
-        let titleBar = frame.height - window.contentRect(forFrameRect: frame).height
-        frame.size.height = min(visible.height - 12, 1400 + titleBar)
-        frame.origin.y = visible.maxY - frame.height - 6
+        frame.size.height = min(frame.height, visible.height - 12)
+        frame.origin.y = anchor == nil ? visible.midY - frame.height / 2
+                                       : visible.maxY - frame.height - 6
 
         let gap: CGFloat = 10
         if let anchor {

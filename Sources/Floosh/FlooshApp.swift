@@ -1,16 +1,20 @@
-import SwiftUI
 import AppKit
 
+/// Start ohne SwiftUI-`App`: Die verlangt mindestens eine Szene, und die
+/// früher dafür eingetragene `Settings`-Szene öffnete macOS bei jedem Start von
+/// selbst, 440 pt breit und so hoch wie der ganze Anzeige-Tab. Alle Fenster
+/// legt floosh selbst an (siehe `SettingsWindowController`).
 @main
-struct FlooshApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    private let engine = StatsEngine.shared
+@MainActor
+enum FlooshApp {
+    /// `NSApplication.delegate` ist schwach, also hier festhalten.
+    private static let appDelegate = AppDelegate()
 
-    init() {
+    static func main() {
+        let app = NSApplication.shared
         // `floosh --diagnostics`: Diagnose-Bericht ausgeben und beenden
         // (auch per ssh abrufbar, ohne die laufende App zu stören)
         if CommandLine.arguments.contains("--diagnostics") {
-            _ = NSApplication.shared
             print(Diagnostics.report())
             exit(0)
         }
@@ -20,23 +24,19 @@ struct FlooshApp: App {
         if !DebugSnapshot.isActive, !DebugSnapshot.shootRequested {
             SafeStart.evaluate()
         }
+        let engine = StatsEngine.shared
         DebugSnapshot.runIfRequested(engine: engine)
         if !DebugSnapshot.isActive {
             UpdateChecker.shared.startLoop()
         }
         if !DebugSnapshot.isActive, !DebugSnapshot.shootRequested {
             // Fenster erst anlegen, wenn AppKit den Start abgeschlossen hat
-            let engine = engine
             Task { @MainActor in DesktopPanelController.shared.attach(engine: engine) }
         }
-    }
 
-    /// Nur noch das Einstellungsfenster als Szene — die Menüleiste läuft über
-    /// `MenuBarController` (eigener `NSStatusItem`, siehe MenuBarWindow.swift).
-    var body: some Scene {
-        Settings {
-            SettingsWindow(engine: engine)
-        }
+        app.delegate = appDelegate
+        app.mainMenu = MainMenu.build()
+        app.run()
     }
 }
 
@@ -55,6 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SafeStart.explainIfNeeded()
             StatusItemWatch.start { MenuBarController.shared?.statusItemForDiagnostics }
         }
+    }
+
+    @objc func openSettings(_ sender: Any?) {
+        MainActor.assumeIsolated { SettingsLauncher.open() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

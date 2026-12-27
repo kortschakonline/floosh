@@ -99,8 +99,10 @@ zusammen mit der JRN.digital-Wortmarke aus `jrn Logo Source/`).
   und klappt das Fenster beim Darüberziehen auf (Spring-Loading); das Fenster
   ist ein `NSPanel` (`.nonactivatingPanel`, Level `.popUpMenu`), das per Klick
   daneben, Escape oder erneutem Klick schließt. Auch das Einstellungsfenster
-  gehört jetzt der App (`SettingsWindowController`) — `showSettingsWindow:`
-  meldet in dieser Konstellation Erfolg, öffnet aber nichts.
+  gehört der App (`SettingsWindowController`, 880 × 640 pt, merkt sich die
+  Größe). Der Start läuft über AppKit statt über eine SwiftUI-`App`: Deren
+  `Settings`-Szene öffnete macOS 27 bei jedem Start von selbst. Die Kürzel
+  (⌘C, ⌘V, ⌘W, ⌘,) kommen deshalb aus `MainMenu.swift`.
 - Organizer Stufe 2 (`MenuBarItems.swift`, `HiddenItemsBar.swift`, 1.13):
   Symbole anderer Apps über `AXExtrasMenuBar` (Lage, `AXPress`), eigene Trenner
   per AX-Label gefunden (die Fensterlage der Status-Knöpfe stimmt unter macOS 27
