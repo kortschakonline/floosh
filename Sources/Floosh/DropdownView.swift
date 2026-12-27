@@ -87,7 +87,7 @@ struct DropdownView: View {
         if ShortcutsService.shared.showInDropdown, Entitlements.shared.isUnlocked(.shortcuts) {
             cards.insert(.shortcuts)
         }
-        if engine.battery != nil { cards.insert(.battery) }
+        if engine.hasPowerCard { cards.insert(.battery) }
         return engine.shownInDropdown(cards)
     }
 
@@ -96,7 +96,7 @@ struct DropdownView: View {
         var cards: Set<DashboardCard> = [.system, .internalDrives, .externalDrives, .network, .mac]
         if shelf.showInDropdown { cards.insert(.shelf) }
         if ShortcutsService.shared.showInDropdown { cards.insert(.shortcuts) }
-        if engine.battery != nil { cards.insert(.battery) }
+        if engine.hasPowerCard { cards.insert(.battery) }
         return engine.ordered(cards).filter(engine.hiddenCards.contains)
     }
 
@@ -190,19 +190,26 @@ struct DropdownView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            // Griff zum Verschieben des Fensters; Doppelklick dockt wieder an
-            FlooshWordmark(height: 24)
-                .padding(.vertical, 4)
-                .padding(.trailing, 24)
-                .background {
-                    WindowDragHandle {
-                        MenuBarController.shared?.panelWasMoved()
-                    } onDoubleClick: {
-                        MenuBarController.shared?.redock()
-                    }
+            // Reicht der Platz neben den Knöpfen nicht für die Wortmarke
+            // (eine Spalte), steht dort nur der Blitz statt einer Miniatur.
+            ViewThatFits(in: .horizontal) {
+                FlooshWordmark(height: 24).fixedSize()
+                FlooshLogo(size: 24).fixedSize()
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("floosh")
+            // Die ganze freie Fläche ist der Griff zum Verschieben des
+            // Fensters; Doppelklick dockt wieder an
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                WindowDragHandle {
+                    MenuBarController.shared?.panelWasMoved()
+                } onDoubleClick: {
+                    MenuBarController.shared?.redock()
                 }
-                .help("Ziehen zum Verschieben · Doppelklick: wieder unter dem Symbol andocken")
-            Spacer()
+            }
+            .help("Ziehen zum Verschieben · Doppelklick: wieder unter dem Symbol andocken")
 
             Button {
                 withAnimation(.snappy) { engine.cycleColumns() }

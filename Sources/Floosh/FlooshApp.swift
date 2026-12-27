@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Manuelle Lüftersteuerung nicht verwaist zurücklassen
         MainActor.assumeIsolated {
             SafeStart.markStable()
+            PowerMonitor.shared.save()
             FanService.shared.relinquishOnQuit()
             FileShelf.shared.clearOnQuitIfNeeded()
             // Sonst bliebe die Energie-Zusicherung bis zum Abmelden stehen

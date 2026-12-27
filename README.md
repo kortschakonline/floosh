@@ -133,7 +133,15 @@ zusammen mit der JRN.digital-Wortmarke aus `jrn Logo Source/`).
   Datei-Drags über den `DragCatcher` (`islandListening`). Musik per AppleScript
   an Music/Spotify, nur wenn sie laufen. Dev-Hook
   `--shoot island [idle|peek|alert|expanded] [live|shelf|music|battery|tools]`.
-- Akku-Kachel (`BatterySampler.swift`, `BatteryCard.swift`, 1.9): nur mit Akku.
+- Akku-Kachel, Details (`PowerMonitor.swift`, `BatteryDetails.swift`): aufklappbar
+  unter dem Ladestand. Verlauf der letzten 24 Stunden (`BatteryHistory.swift`,
+  ein Punkt alle 2 min, Lücken bleiben Lücken), Akku-Temperatur, die drei Apps
+  mit dem höchsten Prozessor-Verbrauch (`ri_energy_nj` aus `proc_pid_rusage`,
+  ohne Root und daher nur eigene Prozesse, ohne Grafik und Bildschirm; Intel
+  liefert 0) und Akkus von Maus, Tastatur, Kopfhörern
+  (`IOPSCopyPowerSourcesByType`, nicht in den Headern, derselbe Weg wie
+  `pmset -g accps`). Macs ohne Akku zeigen nur das Zubehör.
+- Akku-Kachel (`BatterySampler.swift`, `BatteryCard.swift`, 1.9): eigener Akku.
   Liest `AppleSmartBattery` aus der IORegistry ohne Root — Netzteil-Nennleistung
   (`AdapterDetails.Watts`), Systemverbrauch (`PowerTelemetryData.SystemLoad`),
   Leistung in den Akku (`InstantAmperage` × `Voltage`), Zeiten, Zyklen; Zustand =

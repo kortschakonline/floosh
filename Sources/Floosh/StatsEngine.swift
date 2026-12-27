@@ -225,7 +225,8 @@ final class StatsEngine {
                                        systemInWatts: 24, systemLoadWatts: 17.8,
                                        minutesToFull: 214, minutesToEmpty: nil, health: 0.9,
                                        cycleCount: 120, remainingMAh: 2490, fullMAh: 5295,
-                                       amperage: 520, notChargingReason: 0, slowChargingReason: 0)
+                                       amperage: 520, notChargingReason: 0, slowChargingReason: 0,
+                                       temperature: 31.4)
         switch args[i + 1] {
         case "fast":
             r.adapterWatts = 140; r.systemInWatts = 78; r.systemLoadWatts = 14; r.batteryWatts = 62
@@ -340,6 +341,7 @@ final class StatsEngine {
             // Nur bei Änderung zuweisen — sonst zeichnet jede Runde alles neu
             if reading != battery { battery = reading }
         }
+        PowerMonitor.shared.tick(battery: battery)
         FanService.shared.curveTick(cpuTemp: system.cpuTemp, gpuTemp: system.gpuTemp)
 
         defer { lastTickUptime = now }

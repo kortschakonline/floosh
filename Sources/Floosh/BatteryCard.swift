@@ -1,14 +1,16 @@
 import SwiftUI
 
-/// Glas-Karte für den Akku (nur Macs mit Akku): Ladestand mit 80-%-Marke,
-/// wohin die Leistung des Netzteils geht, Zeiten bis 80 % / voll / leer und
-/// der Zustand des Akkus.
+/// Glas-Karte für den Akku: Ladestand mit 80-%-Marke, wohin die Leistung des
+/// Netzteils geht, Zeiten bis 80 % / voll / leer und der Zustand des Akkus.
+/// Aufgeklappt dazu Verlauf, Stromfresser und Zubehör. Macs ohne Akku zeigen
+/// nur die Akkus ihres Zubehörs.
 ///
 /// Der Kern ist der Leistungsfluss: Netzteil → Mac → Akku. Lädt es „ewig",
 /// sieht man sofort, warum — z. B. ein 45-W-Netzteil, das zusätzlich ein
 /// Telefon versorgt, während der Mac selbst 25 W braucht.
 struct BatteryCard: View {
     let engine: StatsEngine
+    var monitor: PowerMonitor = .shared
 
     private var size: CardSize { engine.cardSize }
 
@@ -27,6 +29,12 @@ struct BatteryCard: View {
                     hintRow(hint)
                 }
                 footer(battery)
+                if monitor.showsDetails {
+                    details
+                }
+            } else {
+                accessoryHeader
+                AccessoriesSection(accessories: monitor.accessories, showsHeader: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -34,7 +42,35 @@ struct BatteryCard: View {
         .cardGlass(cornerRadius: size.cornerRadius)
     }
 
+    private var details: some View {
+        VStack(alignment: .leading, spacing: size.spacing + 3) {
+            BatteryHistorySection(history: monitor.history, size: size)
+            ConsumersSection(monitor: monitor)
+            if !monitor.accessories.isEmpty {
+                AccessoriesSection(accessories: monitor.accessories)
+            }
+        }
+        .padding(.top, 4)
+    }
+
     // MARK: Kopfzeile
+
+    /// Macs ohne eigenen Akku: Es geht nur ums Zubehör.
+    private var accessoryHeader: some View {
+        let low = monitor.accessories.filter(\.isLow).count
+        return HStack(spacing: 10) {
+            CardIcon(symbol: low > 0 ? "battery.25percent" : "battery.75percent",
+                     tint: low > 0 ? .orange : .green, size: size)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Zubehör-Akkus")
+                    .font(size.titleFont)
+                Text(low == 0 ? "Alles ausreichend geladen"
+                     : low == 1 ? "1 Gerät fast leer" : "\(low) Geräte fast leer")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 
     private func header(_ b: BatterySampler.Reading) -> some View {
         HStack(alignment: .center, spacing: 10) {
@@ -116,9 +152,27 @@ struct BatteryCard: View {
             if let cycles = b.cycleCount {
                 Label("\(cycles) Zyklen", systemImage: "arrow.triangle.2.circlepath")
             }
+            if let temperature = b.temperature {
+                Label("\(Int(temperature.rounded())) °C", systemImage: "thermometer.medium")
+                    .foregroundStyle(temperature >= 40 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                    .help(temperature >= 40 ? "Der Akku ist warm. macOS lädt dann langsamer oder pausiert." : "Temperatur des Akkus")
+            }
             Spacer(minLength: 0)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { monitor.showsDetails.toggle() }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(monitor.showsDetails ? 180 : 0))
+                    .frame(width: 24, height: 18)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(monitor.showsDetails ? "Details ausblenden" : "Details anzeigen")
+            .help(monitor.showsDetails ? "Verlauf, Stromfresser und Zubehör ausblenden" : "Verlauf, Stromfresser und Zubehör anzeigen")
         }
         .font(.caption2)
+        .lineLimit(1)
         .foregroundStyle(.secondary)
         .labelStyle(.titleAndIcon)
     }

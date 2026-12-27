@@ -96,7 +96,7 @@ struct DesktopPanelView: View {
     var body: some View {
         let size = engine.cardSize
         // Ohne Akku (Mac mini & Co.) gibt es keine Akku-Karte
-        let cards = settings.orderedCards.filter { $0 != .battery || engine.battery != nil }
+        let cards = settings.orderedCards.filter { $0 != .battery || engine.hasPowerCard }
         let grid = settings.layout == .grid
         CompatGlassContainer(spacing: size.outerSpacing) {
             VStack(spacing: size.outerSpacing) {

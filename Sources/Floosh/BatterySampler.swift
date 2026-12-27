@@ -40,6 +40,8 @@ final class BatterySampler {
         /// (z. B. optimiertes Laden, Temperatur).
         var notChargingReason: Int
         var slowChargingReason: Int
+        /// Akku-Temperatur in °C, `nil` wenn nicht plausibel lesbar.
+        var temperature: Double? = nil
 
         /// Minuten bis 80 % aus Kapazität und aktuellem Ladestrom geschätzt.
         var minutesTo80: Int? {
@@ -49,6 +51,12 @@ final class BatterySampler {
             guard missing > 0 else { return nil }
             return Int((missing / Double(amperage) * 60).rounded())
         }
+    }
+
+    /// Der Rohwert zählt Hundertstel Grad; Unsinn (0, 65535) aussortieren.
+    static func celsius(_ raw: Int?) -> Double? {
+        guard let raw, (100...9_000).contains(raw) else { return nil }
+        return Double(raw) / 100
     }
 
     /// `nil`, wenn der Mac keinen Akku hat (Mac mini, iMac, Studio).
@@ -109,7 +117,8 @@ final class BatterySampler {
             fullMAh: int(data, "FullChargeCapacity") ?? int(props, "AppleRawMaxCapacity"),
             amperage: amperage,
             notChargingReason: int(charger, "NotChargingReason") ?? 0,
-            slowChargingReason: int(charger, "SlowChargingReason") ?? 0
+            slowChargingReason: int(charger, "SlowChargingReason") ?? 0,
+            temperature: Self.celsius(int(props, "Temperature"))
         )
     }
 }
