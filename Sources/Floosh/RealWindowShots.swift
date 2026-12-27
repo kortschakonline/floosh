@@ -117,6 +117,7 @@ enum RealWindowShots {
         let existing = candidates.filter { FileManager.default.fileExists(atPath: $0.path) }
         FileShelf.shared.clear()
         FileShelf.shared.add(existing)
+        FileShelf.shared.showInDropdown = true
     }
 
     // MARK: Dropdown

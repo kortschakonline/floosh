@@ -159,7 +159,8 @@ zusammen mit der JRN.digital-Wortmarke aus `jrn Logo Source/`).
   Kacheln als Platzhalter ziehen (`draggable`/`dropDestination` mit
   `floosh-card:`-Text) und ausblenden; Extern optional nur bei angeschlossenem
   Laufwerk.
-- Ablage (`FileShelf.swift`, `ShelfCard.swift`): Dateien kurz parken — als Karte
+- Ablage (`FileShelf.swift`, `ShelfCard.swift`; Kachel ab Werk aus, Schalter
+  unter Einstellungen → Anzeige, ein Datei-Drop blendet sie ein): Dateien kurz parken — als Karte
   im Dropdown und im Desktop-Panel. Hinein per Ziehen auf das Menüleisten-Symbol
   oder irgendwo ins Fenster (`dropDestination`), über die
   Dateiauswahl oder aus der Zwischenablage; heraus per `NSItemProvider(contentsOf:)`,

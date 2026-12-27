@@ -39,13 +39,18 @@ final class FileShelf {
         didSet { defaults.set(clearOnQuit, forKey: "shelf.clearOnQuit") }
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private var noticeTask: Task<Void, Never>?
 
-    init() {
-        showInDropdown = defaults.object(forKey: "shelf.inDropdown") as? Bool ?? true
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let chosen = defaults.object(forKey: "shelf.inDropdown") as? Bool
+        showInDropdown = chosen ?? false
         clearOnQuit = defaults.object(forKey: "shelf.clearOnQuit") as? Bool ?? false
         load()
+        // Bis 1.16 war die Kachel von Haus aus an: Wer dort Dateien geparkt
+        // und den Schalter nie berührt hat, soll sie nach dem Update noch sehen
+        if chosen == nil, !items.isEmpty { showInDropdown = true }
     }
 
     var isFull: Bool { items.count >= Self.maxItems }
