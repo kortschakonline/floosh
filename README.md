@@ -247,6 +247,9 @@ sobald diese Repository-Secrets hinterlegt sind: `DEVELOPER_ID_P12` (Zertifikat
 `NOTARY_APPLE_ID`, `NOTARY_PASSWORD` (App-spezifisches Passwort) und
 `NOTARY_TEAM_ID`. Ohne Secrets wird wie bisher ad hoc signiert. Lokal geht
 dasselbe mit `SIGN_IDENTITY="Developer ID Application: …" ./Tools/release.sh`.
+Signiert wird über das Team Kortschak Schriften GmbH (`NWU5B7Y3T3`). Der
+Lüfter-Helfer nimmt dann nur noch floosh vom selben Team an
+(`CallerRequirement.swift`), ad hoc signierte Builds prüfen nur die Bundle-ID.
 
 Mindestsystem: macOS 14 (Sonoma), Universal Binary (Apple Silicon + Intel).
 Liquid Glass gibt es ab macOS 26 — davor rendert dieselbe App eine

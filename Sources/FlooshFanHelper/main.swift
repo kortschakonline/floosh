@@ -86,9 +86,13 @@ final class FanHelper: NSObject, NSXPCListenerDelegate, FlooshFanHelperProtocol 
 
 let helper = FanHelper()
 let listener = NSXPCListener(machServiceName: fanHelperMachName)
-// Nur Aufrufer mit der floosh-Bundle-ID akzeptieren (Best-Effort bei Ad-hoc-Signatur).
-if #available(macOS 13.0, *) {
-    try? listener.setConnectionCodeSigningRequirement("identifier \"digital.jrn.floosh\"")
+// Nur floosh selbst annehmen, bei Developer-ID-Signatur nur vom selben Team
+do {
+    listener.setConnectionCodeSigningRequirement(try CallerRequirement.forCurrentProcess())
+} catch {
+    // Ohne Prüfung keine Verbindungen: Die Lüfter bleiben bei macOS
+    NSLog("floosh-fanhelper: eigene Signatur nicht lesbar (\(error)) — Abbruch")
+    exit(1)
 }
 listener.delegate = helper
 listener.resume()
